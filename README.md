@@ -102,9 +102,6 @@ catering-labor-allocation-engine/
 │   ├── db/
 │   │   └── catering_benchmark.db                    # SQLite 資料庫
 │   └── processed/                                   # 6 份乾淨 CSV（Streamlit 與 Tableau 使用）
-├── docs/
-│   └── pitch/
-│       └── M-System.pdf                             # 結訓發表簡報
 └── src/
     ├── etl/
     │   ├── build_database.py                        # 解析 PDF 與工資、建立資料庫與分析視圖
