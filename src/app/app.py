@@ -63,7 +63,6 @@ except (OSError, KeyError, IndexError, ValueError) as err:
 CASE_EXAMPLE = "作者門市範例"
 CASE_CUSTOM = "自行輸入數據"
 PCT_KEYS = {"food_cost_rate", "other_variable_rate", "target_labor_rate"}
-INPUT_KEYS = [k for k in calc.AUTHOR_EXAMPLE if k not in ("ft_multiplier", "pt_multiplier")]
 
 
 def case_values(case: str) -> dict:
@@ -83,11 +82,20 @@ def case_values(case: str) -> dict:
 
 
 def apply_case() -> None:
+    """依案例選單重設欄位；選範例時展開所有輸入區塊，自行輸入時全部收合。"""
     st.session_state.update(case_values(st.session_state.case))
+    # 瀏覽器會記住區塊的展開狀態；每次切換案例換一組新的 key，區塊才會依案例重新展開或收合
+    st.session_state.case_round = st.session_state.get("case_round", 0) + 1
 
 
-if "case" not in st.session_state:
-    st.session_state.case = CASE_EXAMPLE
+def section(label: str, name: str):
+    """側欄輸入區塊：作者門市範例時展開，自行輸入數據時收合。"""
+    return st.expander(label, expanded=st.session_state.case == CASE_EXAMPLE,
+                       key=f"{name}_{st.session_state.case_round}")
+
+
+if "case" not in st.session_state:  # 第一次開啟：預設「自行輸入數據」，欄位空白、區塊收合
+    st.session_state.case = CASE_CUSTOM
     apply_case()
 
 
@@ -109,57 +117,66 @@ def people(x: float | None) -> str:
 # ---------------------------------------------------------------------------
 # 側欄：輸入
 # ---------------------------------------------------------------------------
+def num(label: str, key: str, lo: float, hi: float, step: float, fmt: str,
+        placeholder: str, where=st, **kw) -> None:
+    """數字欄位：value=None 讓「自行輸入數據」時是真正的空白，並顯示提示文字。"""
+    where.number_input(label, lo, hi, value=None, step=step, format=fmt, key=key,
+                       placeholder=placeholder, **kw)
+
+
 with st.sidebar:
-    st.selectbox("案例", [CASE_EXAMPLE, CASE_CUSTOM], key="case", on_change=apply_case,
-                 help="「作者門市範例」載入作者經營的早午餐加盟門市月平均數字；"
-                      "「自行輸入數據」會清空欄位。載入後仍可修改任何欄位。")
+    st.selectbox("案例", [CASE_CUSTOM, CASE_EXAMPLE], key="case", on_change=apply_case,
+                 help="「自行輸入數據」從空白開始；「作者門市範例」載入作者經營的早午餐加盟門市"
+                      "月平均數字，並展開所有區塊。載入後仍可修改任何欄位。")
 
-    st.header("1. 營收與成本")
-    st.number_input("每月營業額（元）", 0.0, 50_000_000.0, step=10_000.0, format="%.0f",
-                    key="monthly_revenue", help="含稅的月營業額，可用近幾個月的平均。")
-    st.number_input("食材成本率（%）", 0.0, 100.0, step=0.25, format="%.2f", key="food_cost_rate",
-                    help="食材成本佔營業額的比例。")
-    st.number_input("其他變動成本率（%）", 0.0, 100.0, step=0.25, format="%.2f",
-                    key="other_variable_rate",
-                    help="會跟著營業額一起增減的費用：包材、外送平台抽成、刷卡手續費等。"
-                         "作者門市：包材 1.5% ＋ 外送抽成約 1.5%。")
-    st.radio("營業稅", calc.TAX_OPTIONS, key="tax_type", help=calc.TAX_NOTE)
-    c1, c2 = st.columns(2)
-    c1.number_input("平均客單價（元）", 0.0, 10_000.0, step=5.0, format="%.1f", key="avg_ticket")
-    c2.number_input("每月營業天數", 0.0, 31.0, step=0.5, format="%.1f", key="open_days")
+    with section("1. 營收與成本", "exp_revenue"):
+        num("每月營業額（元）", "monthly_revenue", 0.0, 50_000_000.0, 10_000.0, "%.0f", "例如 400000",
+            help="含稅的月營業額，可用近幾個月的平均。")
+        num("食材成本率（%）", "food_cost_rate", 0.0, 100.0, 0.25, "%.2f", "例如 35",
+            help="食材成本佔營業額的比例。")
+        num("其他變動成本率（%）", "other_variable_rate", 0.0, 100.0, 0.25, "%.2f", "例如 3",
+            help="會跟著營業額一起增減的費用：包材、外送平台抽成、刷卡手續費等。"
+                 "作者門市：包材 1.5% ＋ 外送抽成約 1.5%。")
+        st.radio("營業稅", calc.TAX_OPTIONS, key="tax_type", help=calc.TAX_NOTE)
+        c1, c2 = st.columns(2)
+        num("平均客單價（元）", "avg_ticket", 0.0, 10_000.0, 5.0, "%.1f", "例如 160", where=c1)
+        num("每月營業天數", "open_days", 0.0, 31.0, 0.5, "%.1f", "例如 26", where=c2)
+        num("選填：每月固定成本總額（元）", "monthly_fixed_cost", 0.0, 50_000_000.0, 1_000.0, "%.0f",
+            "不填也能試算",
+            help="房租、水電、折舊、加盟月費等不隨營業額變動的費用。只用來顯示預估淨利，"
+                 "不影響增聘門檻；空白或 0 代表不顯示淨利。"
+                 "作者門市：房租 33,000 ＋ 水電 12,217 ＋ 其他 4,500。")
 
-    st.header("2. 現有人力")
-    c1, c2 = st.columns(2)
-    c1.number_input("正職人數", 0.0, 100.0, step=1.0, format="%.0f", key="ft_count",
-                    help=f"老闆若在店內領月薪，也算一位。每位正職每月以 {calc.FT_MONTHLY_HOURS} 小時計。")
-    c2.number_input("正職平均月薪（元）", 0.0, 500_000.0, step=500.0, format="%.0f",
-                    key="ft_avg_salary", help="填薪資條上的月薪，勞健保等雇主負擔會自動加上。")
-    c1, c2 = st.columns(2)
-    c1.number_input("兼職平均時薪（元）", 0.0, 5_000.0, step=5.0, format="%.0f", key="pt_hourly_wage")
-    c2.number_input("兼職每月總工時", 0.0, 5_000.0, step=1.0, format="%.0f", key="pt_monthly_hours",
-                    help="所有兼職加起來一個月上幾小時。每週工時 × 4.33 ≈ 每月工時。")
-    st.number_input("目標人事成本率（%）", 1.0, 100.0, step=0.5, format="%.1f", key="target_labor_rate",
-                    help=f"希望人事成本佔營業額多少。參考：經濟部調查餐館業 {REF['industry_years']} "
-                         f"平均約 {REF['industry_labor'] * 100:.1f}%。")
+    with section("2. 現有人力", "exp_staff"):
+        c1, c2 = st.columns(2)
+        num("正職人數", "ft_count", 0.0, 100.0, 1.0, "%.0f", "例如 2", where=c1,
+            help=f"老闆若在店內領月薪，也算一位。每位正職每月以 {calc.FT_MONTHLY_HOURS} 小時計。")
+        num("正職平均月薪（元）", "ft_avg_salary", 0.0, 500_000.0, 500.0, "%.0f", "例如 40000",
+            where=c2, help="填薪資條上的月薪，勞健保等雇主負擔會自動加上。")
+        c1, c2 = st.columns(2)
+        num("兼職平均時薪（元）", "pt_hourly_wage", 0.0, 5_000.0, 5.0, "%.0f",
+            f"至少 {REF['min_hourly']}", where=c1, help="沒有兼職請填 0。")
+        num("兼職每月總工時", "pt_monthly_hours", 0.0, 5_000.0, 1.0, "%.0f", "例如 100", where=c2,
+            help="所有兼職加起來一個月上幾小時，沒有兼職請填 0。每週工時 × 4.33 ≈ 每月工時。")
+        num("目標人事成本率（%）", "target_labor_rate", 1.0, 100.0, 0.5, "%.1f", "例如 30",
+            help=f"希望人事成本佔營業額多少。參考：經濟部調查餐館業 {REF['industry_years']} "
+                 f"平均約 {REF['industry_labor'] * 100:.1f}%。")
 
-    st.header("3. 增聘方案")
-    st.number_input("方案 A：新正職月薪（元）", 0.0, 500_000.0, step=500.0, format="%.0f",
-                    key="new_ft_salary")
-    st.number_input("方案 B：新兼職時薪（元）", 0.0, 5_000.0, step=5.0, format="%.0f", key="new_pt_wage")
-    st.caption(f"兩個方案都以每月多 {calc.FT_MONTHLY_HOURS} 小時比較（一位正職的工時），"
-               "方案 B 可以由幾位兼職分攤。")
+    with section("3. 增聘方案", "exp_hire"):
+        num("方案 A：新正職月薪（元）", "new_ft_salary", 0.0, 500_000.0, 500.0, "%.0f",
+            f"至少 {REF['min_monthly']:,}")
+        num("方案 B：新兼職時薪（元）", "new_pt_wage", 0.0, 5_000.0, 5.0, "%.0f",
+            f"至少 {REF['min_hourly']}")
+        st.caption(f"兩個方案都以每月多 {calc.FT_MONTHLY_HOURS} 小時比較（一位正職的工時），"
+                   "方案 B 可以由幾位兼職分攤。")
 
-    with st.expander("進階：勞健保等雇主負擔倍數"):
+    with section("進階設定：勞健保等雇主負擔倍數", "exp_advanced"):
         c1, c2 = st.columns(2)
         c1.number_input("正職倍數", 1.0, 2.0, step=0.01, format="%.2f", key="ft_multiplier")
         c2.number_input("兼職倍數", 1.0, 2.0, step=0.01, format="%.2f", key="pt_multiplier")
-        st.caption("月薪 × 倍數 ＝ 店家實際付出的人事成本（含勞保、就保、健保、勞退 6%、職保）。"
-                   "正職 2026 年約 1.20；兼職依投保方式約 1.16–1.26。不含年終、特休與加班費。")
-
-    st.number_input("選填：每月固定成本總額（元）", 0.0, 50_000_000.0, step=1_000.0, format="%.0f",
-                    key="monthly_fixed_cost",
-                    help="房租、水電、折舊、加盟月費等不隨營業額變動的費用。只用來顯示預估淨利，"
-                         "不影響增聘門檻；填 0 代表不顯示淨利。作者門市：房租 33,000 ＋ 水電 12,217 ＋ 其他 4,500。")
+        st.caption("已預填 1.20，一般不用改。月薪 × 倍數 ＝ 店家實際付出的人事成本"
+                   "（含勞保、就保、健保、勞退 6%、職保）。正職 2026 年約 1.20；"
+                   "兼職依投保方式約 1.16–1.26。不含年終、特休與加班費。")
 
 
 # ---------------------------------------------------------------------------
@@ -168,10 +185,41 @@ with st.sidebar:
 st.title("多請一個人，划不划算？")
 st.caption("輸入門市的營業額、成本與人力，算出「增聘後營業額至少要多做多少、每天要多幾位客人，才不會少賺」。")
 
+SECTION_FIELDS = {
+    "1. 營收與成本": ["monthly_revenue", "food_cost_rate", "other_variable_rate", "avg_ticket", "open_days"],
+    "2. 現有人力": ["ft_count", "ft_avg_salary", "pt_hourly_wage", "pt_monthly_hours", "target_labor_rate"],
+    "3. 增聘方案": ["new_ft_salary", "new_pt_wage"],
+}
+
+
+def show_guide(unfinished: list[str]) -> None:
+    """還沒填完必要欄位時的操作引導。"""
+    with st.container(border=True):
+        st.markdown("#### 怎麼使用")
+        st.markdown("**左側輸入端**：展開 3 個區塊，填入店裡的數字（每月平均即可）。")
+        c1, c2, c3 = st.columns(3)
+        c1.markdown("**1. 營收與成本**\n\n每月營業額、食材成本率、其他變動成本率（包材、外送抽成）、"
+                    "營業稅、平均客單價、每月營業天數")
+        c2.markdown("**2. 現有人力**\n\n正職人數與平均月薪、兼職平均時薪與每月總工時、"
+                    "希望的人事成本率")
+        c3.markdown("**3. 增聘方案**\n\n想請的正職月薪、兼職時薪（兩案都以每月多 "
+                    f"{calc.FT_MONTHLY_HOURS} 小時比較）")
+        st.markdown("**右側結果**：填完後會自動算出")
+        st.markdown(
+            "- **現有與目標每工時營業額（SPLH）**：平均每上 1 小時班做出多少營業額，"
+            "和目標比，判斷人手偏多、剛好還是偏緊。\n"
+            "- **多請一個人，每天要多接幾位客人**：正職與兼職各自要多做多少營業額、"
+            "每天多幾位客人才不會少賺，並給出建議。"
+        )
+    st.info("手邊暫時沒有數字，或想先看看試算效果？從左上角「案例」選單切換到「作者門市範例」。")
+    if unfinished:
+        st.caption("還沒填完的區塊：" + "、".join(unfinished))
+
+
 ss = st.session_state
-missing = [k for k in INPUT_KEYS if k != "monthly_fixed_cost" and ss.get(k) is None]
-if missing:
-    st.info("請在左側填完所有欄位（「每月固定成本總額」可以不填或填 0）。")
+unfinished = [name for name, keys in SECTION_FIELDS.items() if any(ss.get(k) is None for k in keys)]
+if unfinished or ss.get("ft_multiplier") is None or ss.get("pt_multiplier") is None:
+    show_guide(unfinished)
     st.stop()
 
 store = calc.StoreInput(
