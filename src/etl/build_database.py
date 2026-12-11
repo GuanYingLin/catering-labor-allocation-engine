@@ -2,13 +2,13 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
 # Project : M-System 餐飲門市人事成本最適資源配置系統
-# Module  : build_database.py (端到端座標級 ETL 萃取與 SQLite 星狀倉儲建置)
-# SSOT    : 2018 營所稅推估期標記 / 收支 24 筆斷言 / 困境 45 筆斷言
-# Version : v2.0 (Final Pitch Release)
+# Module  : build_database.py（解析產業 PDF 與基本工資，建立 SQLite 資料庫）
+# 檢查    : 收支結構必須 24 筆、經營困境必須 45 筆，否則停止
 # ==============================================================================
 """
-餐飲門市人事成本最適資源配置系統 - 座標級全動態 ETL 資料萃取與 SQLite 建庫管線
-使用 pdfplumber 像素座標群聚 (Y-axis clustering + X-axis sorting) 精準解析跨年度異質 PDF 表格。
+解析經濟部 PDF（收支結構、經營困境）與勞動部基本工資 CSV，
+輸出到 data/processed/ 的 CSV 與 data/db/catering_benchmark.db。
+只讀寫本專案資料夾內的檔案（路徑以本檔位置推算）。
 """
 
 
@@ -22,7 +22,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
 DB_PATH = PROJECT_ROOT / "data" / "db" / "catering_benchmark.db"
-SCHEMA_PATH = PROJECT_ROOT / "src" / "sql" / "schema.sql"
 
 
 def _cluster_words_by_row(page, y_tolerance: float = 5.0) -> list[str]:

@@ -4,9 +4,10 @@ __pycache__/
 .venv/
 venv/
 .ipynb_checkpoints/
+.pytest_cache/
 
-# 忽略 pitch 目錄內非 PDF 項目
-docs/pitch/assets/
-docs/pitch/gamma_outline.md
-docs/pitch/qa_list.txt
-docs/pitch/speaker_notes.txt
+# 不公開：簡報、講稿、Q&A
+docs/
+
+# 本機備份（含清理前的完整歷史，切勿上傳）
+_backup_local/
