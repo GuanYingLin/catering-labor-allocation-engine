@@ -8,6 +8,7 @@
 - 目標 SPLH ＝ 每小時真實人事成本 ÷ 目標人事成本率
 - 每多賣 1 元能留下的錢 ＝ 扣掉營業稅後的比例 − 食材成本率 − 其他變動成本率
 - 增聘後要多做的營業額 ＝ 新增人事成本 ÷ 每多賣 1 元能留下的錢
+- 人事成本與工時都逐人加總：正職每人每月 176 小時，兼職依各自的每月時數
   （房租、水電等固定費用不管增不增聘都一樣，所以不影響這個門檻）
 """
 
@@ -39,24 +40,29 @@ STATUS_SURPLUS = "人手偏多"
 STATUS_BALANCED = "人手剛好"
 STATUS_TIGHT = "人手偏緊"
 
+PLAN_NAMES = ("A", "B", "C")
+
 # 作者門市範例：作者經營的早午餐加盟門市 2025/04–2026/03 的月平均數字
-AUTHOR_EXAMPLE: dict[str, float | str] = {
+AUTHOR_EXAMPLE: dict = {
     "monthly_revenue": 409_606,
     "food_cost_rate": 0.3575,
     "other_variable_rate": 0.03,  # 包材 1.5% ＋ 外送抽成（外送佔 4.5% × 平台抽 33%）約 1.5%
     "tax_type": TAX_SMALL,
     "avg_ticket": 164.3,
     "open_days": 22.5,
-    "ft_count": 2,  # 老闆（領月薪 45,000）＋ 正職 1 人（42,000）
-    "ft_avg_salary": 43_500,
-    "pt_hourly_wage": 200,
-    "pt_monthly_hours": 108,  # 兩位兼職每週共 25 小時 × 52 ÷ 12
+    "ft_salaries": (45_000, 42_000),  # 老闆（領月薪）＋ 正職 1 人
+    "pt_staff": ((200, 74), (200, 35)),  # 兼職（時薪, 每月時數）：每週 17、8 小時 × 52 ÷ 12
     "target_labor_rate": 0.30,
-    "new_ft_salary": 32_000,
-    "new_pt_wage": 200,
     "ft_multiplier": FT_MULTIPLIER,
     "pt_multiplier": PT_MULTIPLIER,
     "monthly_fixed_cost": 49_717,  # 房租 33,000 ＋ 水電 12,217 ＋ 其他 4,500
+}
+
+# 作者門市範例的三個增聘方案
+EXAMPLE_PLANS: dict[str, dict] = {
+    "A": {"ft_salaries": (32_000,), "pt_staff": ()},  # 純正職
+    "B": {"ft_salaries": (), "pt_staff": ((200, 60), (200, 40))},  # 純兼職
+    "C": {"ft_salaries": (32_000,), "pt_staff": ((200, 40),)},  # 正職＋兼職
 }
 
 
@@ -71,14 +77,31 @@ class StoreInput:
     tax_type: str
     avg_ticket: float
     open_days: float
-    ft_count: float
-    ft_avg_salary: float
-    pt_hourly_wage: float
-    pt_monthly_hours: float
+    ft_salaries: tuple[float, ...]  # 每位正職的月薪
+    pt_staff: tuple[tuple[float, float], ...]  # 每位兼職的（時薪, 每月時數）
     target_labor_rate: float
     ft_multiplier: float = FT_MULTIPLIER
     pt_multiplier: float = PT_MULTIPLIER
     monthly_fixed_cost: Optional[float] = None  # 選填：只用來顯示預估淨利
+
+
+@dataclass(frozen=True)
+class HirePlan:
+    """一個增聘方案：要多請的正職（月薪）與兼職（時薪, 每月時數），人數不限。"""
+    ft_salaries: tuple[float, ...] = ()
+    pt_staff: tuple[tuple[float, float], ...] = ()
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.ft_salaries and not self.pt_staff
+
+    def describe(self) -> str:
+        parts = []
+        if self.ft_salaries:
+            parts.append(f"正職 {len(self.ft_salaries)} 人")
+        if self.pt_staff:
+            parts.append(f"兼職 {len(self.pt_staff)} 人")
+        return "＋".join(parts) or "未設定"
 
 
 @dataclass(frozen=True)
@@ -130,14 +153,24 @@ def keep_rate(s: StoreInput) -> float:
     return tax_keep_ratio(s.tax_type) - s.food_cost_rate - s.other_variable_rate
 
 
-def labor_cost(s: StoreInput) -> float:
-    ft = s.ft_count * s.ft_avg_salary * s.ft_multiplier
-    pt = s.pt_hourly_wage * s.pt_monthly_hours * s.pt_multiplier
+def staff_cost(ft_salaries, pt_staff, ft_multiplier: float, pt_multiplier: float) -> float:
+    """逐人加總：正職月薪 × 正職倍數 ＋ 兼職時薪 × 每月時數 × 兼職倍數。"""
+    ft = sum(ft_salaries) * ft_multiplier
+    pt = sum(wage * hours for wage, hours in pt_staff) * pt_multiplier
     return ft + pt
 
 
+def staff_hours(ft_salaries, pt_staff) -> float:
+    """正職每人 176 小時 ＋ 每位兼職的每月時數。"""
+    return len(ft_salaries) * FT_MONTHLY_HOURS + sum(hours for _, hours in pt_staff)
+
+
+def labor_cost(s: StoreInput) -> float:
+    return staff_cost(s.ft_salaries, s.pt_staff, s.ft_multiplier, s.pt_multiplier)
+
+
 def total_hours(s: StoreInput) -> float:
-    return s.ft_count * FT_MONTHLY_HOURS + s.pt_monthly_hours
+    return staff_hours(s.ft_salaries, s.pt_staff)
 
 
 def classify(splh: float, target_splh: float) -> str:
@@ -198,15 +231,17 @@ def evaluate_hire(s: StoreInput, base: Baseline, added_cost: float, added_hours:
     )
 
 
-def hire_fulltime(s: StoreInput, base: Baseline, monthly_salary: float) -> HireOption:
-    """方案 A：增聘 1 名正職（每月 176 小時）。"""
-    return evaluate_hire(s, base, monthly_salary * s.ft_multiplier, FT_MONTHLY_HOURS)
+def evaluate_plan(s: StoreInput, base: Baseline, plan: HirePlan) -> HireOption:
+    """一個增聘方案（正職、兼職人數不限）的結果。"""
+    cost = staff_cost(plan.ft_salaries, plan.pt_staff, s.ft_multiplier, s.pt_multiplier)
+    return evaluate_hire(s, base, cost, staff_hours(plan.ft_salaries, plan.pt_staff))
 
 
-def hire_parttime(s: StoreInput, base: Baseline, hourly_wage: float,
-                  hours: float = FT_MONTHLY_HOURS) -> HireOption:
-    """方案 B：增聘兼職，預設合計工時和 1 名正職相同（176 小時），才能公平比較。"""
-    return evaluate_hire(s, base, hourly_wage * hours * s.pt_multiplier, hours)
+def hours_short_of_target(s: StoreInput, base: Baseline) -> float:
+    """要回到目標 SPLH，每月約還缺幾小時（人手偏緊時使用）。"""
+    if base.target_splh <= 0:
+        return 0.0
+    return max(0.0, s.monthly_revenue / base.target_splh - base.total_hours)
 
 
 def hours_over_target(s: StoreInput, base: Baseline) -> float:
@@ -218,5 +253,9 @@ def hours_over_target(s: StoreInput, base: Baseline) -> float:
 
 def example_input() -> StoreInput:
     """作者門市範例的輸入。"""
-    fields = StoreInput.__dataclass_fields__
-    return StoreInput(**{k: v for k, v in AUTHOR_EXAMPLE.items() if k in fields})
+    return StoreInput(**AUTHOR_EXAMPLE)
+
+
+def example_plans() -> dict[str, HirePlan]:
+    """作者門市範例的 A／B／C 三個增聘方案。"""
+    return {name: HirePlan(**plan) for name, plan in EXAMPLE_PLANS.items()}

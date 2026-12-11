@@ -63,18 +63,56 @@ except (OSError, KeyError, IndexError, ValueError) as err:
 CASE_EXAMPLE = "作者門市範例"
 CASE_CUSTOM = "自行輸入數據"
 PCT_KEYS = {"food_cost_rate", "other_variable_rate", "target_labor_rate"}
+SCALAR_KEYS = ["monthly_revenue", "food_cost_rate", "other_variable_rate", "tax_type", "avg_ticket",
+               "open_days", "target_labor_rate", "monthly_fixed_cost"]
+
+# 人員名單：(群組代號, 正職或兼職, 人數上限)。正職每人填月薪；兼職每人填時薪與每月時數
+GROUPS = {
+    "cur_ft": ("ft", 20),  # 現有正職
+    "cur_pt": ("pt", 20),  # 現有兼職
+    "a_ft": ("ft", 10),  # 方案 A 增聘正職
+    "b_pt": ("pt", 10),  # 方案 B 增聘兼職
+    "c_ft": ("ft", 10),  # 方案 C 增聘正職
+    "c_pt": ("pt", 10),  # 方案 C 增聘兼職
+}
+
+
+def example_people() -> dict[str, tuple]:
+    plans = calc.EXAMPLE_PLANS
+    return {
+        "cur_ft": calc.AUTHOR_EXAMPLE["ft_salaries"],
+        "cur_pt": calc.AUTHOR_EXAMPLE["pt_staff"],
+        "a_ft": plans["A"]["ft_salaries"],
+        "b_pt": plans["B"]["pt_staff"],
+        "c_ft": plans["C"]["ft_salaries"],
+        "c_pt": plans["C"]["pt_staff"],
+    }
 
 
 def case_values(case: str) -> dict:
-    """畫面欄位的值：百分比欄位以 % 顯示（35.75 代表 35.75%）。"""
-    values = {}
-    for k, v in calc.AUTHOR_EXAMPLE.items():
+    """畫面欄位的值：自行輸入時全部空白；百分比欄位以 % 顯示（35.75 代表 35.75%）。"""
+    ex = calc.AUTHOR_EXAMPLE
+    custom = case == CASE_CUSTOM
+    values: dict = {}
+    for k in SCALAR_KEYS:
+        v = ex[k]
         if isinstance(v, str):
             values[k] = v
-        elif case == CASE_CUSTOM:
+        elif custom:
             values[k] = None
         else:
             values[k] = round(v * 100, 2) if k in PCT_KEYS else float(v)
+    people = example_people()
+    for g, (kind, limit) in GROUPS.items():
+        rows = () if custom else people[g]
+        values[f"{g}_count"] = None if custom else len(rows)
+        for i in range(limit):
+            row = rows[i] if i < len(rows) else None
+            if kind == "ft":
+                values[f"{g}_salary_{i}"] = None if row is None else float(row)
+            else:
+                values[f"{g}_wage_{i}"] = None if row is None else float(row[0])
+                values[f"{g}_hours_{i}"] = None if row is None else float(row[1])
     # 法定負擔倍數兩種案例都用預設值
     values["ft_multiplier"] = calc.FT_MULTIPLIER
     values["pt_multiplier"] = calc.PT_MULTIPLIER
@@ -124,6 +162,24 @@ def num(label: str, key: str, lo: float, hi: float, step: float, fmt: str,
                        placeholder=placeholder, **kw)
 
 
+def staff_inputs(group: str, count_label: str, count_hint: str, prefix: str = "") -> None:
+    """先填人數，再依人數產生每個人的欄位（正職：月薪；兼職：時薪＋每月時數）。"""
+    kind, limit = GROUPS[group]
+    st.number_input(count_label, 0, limit, value=None, step=1, key=f"{group}_count",
+                    placeholder=count_hint)
+    count = st.session_state.get(f"{group}_count") or 0
+    for i in range(int(count)):
+        if kind == "ft":
+            num(f"{prefix}正職 {i + 1} 月薪（元）", f"{group}_salary_{i}", 0.0, 500_000.0, 500.0, "%.0f",
+                f"至少 {REF['min_monthly']:,}")
+        else:
+            c1, c2 = st.columns(2)
+            num(f"{prefix}兼職 {i + 1} 時薪（元）", f"{group}_wage_{i}", 0.0, 5_000.0, 5.0, "%.0f",
+                f"至少 {REF['min_hourly']}", where=c1)
+            num(f"{prefix}兼職 {i + 1} 每月時數（小時）", f"{group}_hours_{i}", 0.0, 744.0, 1.0, "%.0f",
+                "例如 60", where=c2, help="這位兼職一個月上幾小時。每週時數 × 4.33 ≈ 每月時數。")
+
+
 with st.sidebar:
     st.selectbox("案例", [CASE_CUSTOM, CASE_EXAMPLE], key="case", on_change=apply_case,
                  help="「自行輸入數據」從空白開始；「作者門市範例」載入作者經營的早午餐加盟門市"
@@ -148,27 +204,24 @@ with st.sidebar:
                  "作者門市：房租 33,000 ＋ 水電 12,217 ＋ 其他 4,500。")
 
     with section("2. 現有人力", "exp_staff"):
-        c1, c2 = st.columns(2)
-        num("正職人數", "ft_count", 0.0, 100.0, 1.0, "%.0f", "例如 2", where=c1,
-            help=f"老闆若在店內領月薪，也算一位。每位正職每月以 {calc.FT_MONTHLY_HOURS} 小時計。")
-        num("正職平均月薪（元）", "ft_avg_salary", 0.0, 500_000.0, 500.0, "%.0f", "例如 40000",
-            where=c2, help="填薪資條上的月薪，勞健保等雇主負擔會自動加上。")
-        c1, c2 = st.columns(2)
-        num("兼職平均時薪（元）", "pt_hourly_wage", 0.0, 5_000.0, 5.0, "%.0f",
-            f"至少 {REF['min_hourly']}", where=c1, help="沒有兼職請填 0。")
-        num("兼職每月總工時", "pt_monthly_hours", 0.0, 5_000.0, 1.0, "%.0f", "例如 100", where=c2,
-            help="所有兼職加起來一個月上幾小時，沒有兼職請填 0。每週工時 × 4.33 ≈ 每月工時。")
+        staff_inputs("cur_ft", "正職人數", "例如 2")
+        st.caption(f"老闆若在店內領月薪，也算一位正職。每位正職每月以 {calc.FT_MONTHLY_HOURS} 小時計；"
+                   "填薪資條上的月薪，勞健保等雇主負擔會自動加上。")
+        staff_inputs("cur_pt", "兼職人數", "例如 2，沒有請填 0")
         num("目標人事成本率（%）", "target_labor_rate", 1.0, 100.0, 0.5, "%.1f", "例如 30",
             help=f"希望人事成本佔營業額多少。參考：經濟部調查餐館業 {REF['industry_years']} "
                  f"平均約 {REF['industry_labor'] * 100:.1f}%。")
 
     with section("3. 增聘方案", "exp_hire"):
-        num("方案 A：新正職月薪（元）", "new_ft_salary", 0.0, 500_000.0, 500.0, "%.0f",
-            f"至少 {REF['min_monthly']:,}")
-        num("方案 B：新兼職時薪（元）", "new_pt_wage", 0.0, 5_000.0, 5.0, "%.0f",
-            f"至少 {REF['min_hourly']}")
-        st.caption(f"兩個方案都以每月多 {calc.FT_MONTHLY_HOURS} 小時比較（一位正職的工時），"
-                   "方案 B 可以由幾位兼職分攤。")
+        st.caption(f"三個方案可以各自設定，不需要的方案人數填 0。新正職每人每月以 "
+                   f"{calc.FT_MONTHLY_HOURS} 小時計；新兼職依各自的每月時數。")
+        st.markdown("**方案 A：只增聘正職**")
+        staff_inputs("a_ft", "增聘正職人數", "例如 1")
+        st.markdown("**方案 B：只增聘兼職**")
+        staff_inputs("b_pt", "增聘兼職人數", "例如 2")
+        st.markdown("**方案 C：正職＋兼職**")
+        staff_inputs("c_ft", "增聘正職人數", "例如 1")
+        staff_inputs("c_pt", "增聘兼職人數", "例如 1")
 
     with section("進階設定：勞健保等雇主負擔倍數", "exp_advanced"):
         c1, c2 = st.columns(2)
@@ -180,19 +233,56 @@ with st.sidebar:
 
 
 # ---------------------------------------------------------------------------
+# 讀取側欄的值
+# ---------------------------------------------------------------------------
+ss = st.session_state
+
+
+def read_group(group: str) -> tuple | None:
+    """依人數讀出名單；人數或任何一個人的欄位還沒填時回傳 None。"""
+    kind, _ = GROUPS[group]
+    count = ss.get(f"{group}_count")
+    if count is None:
+        return None
+    rows = []
+    for i in range(int(count)):
+        if kind == "ft":
+            salary = ss.get(f"{group}_salary_{i}")
+            if salary is None:
+                return None
+            rows.append(salary)
+        else:
+            wage, hours = ss.get(f"{group}_wage_{i}"), ss.get(f"{group}_hours_{i}")
+            if wage is None or hours is None:
+                return None
+            rows.append((wage, hours))
+    return tuple(rows)
+
+
+groups = {g: read_group(g) for g in GROUPS}
+plans = {
+    "A": None if groups["a_ft"] is None else calc.HirePlan(ft_salaries=groups["a_ft"]),
+    "B": None if groups["b_pt"] is None else calc.HirePlan(pt_staff=groups["b_pt"]),
+    "C": (None if groups["c_ft"] is None or groups["c_pt"] is None
+          else calc.HirePlan(groups["c_ft"], groups["c_pt"])),
+}
+revenue_ready = all(ss.get(k) is not None for k in
+                    ["monthly_revenue", "food_cost_rate", "other_variable_rate", "avg_ticket", "open_days"])
+staff_ready = (groups["cur_ft"] is not None and groups["cur_pt"] is not None
+               and ss.get("target_labor_rate") is not None)
+hire_ready = all(p is not None for p in plans.values()) and any(not p.is_empty for p in plans.values())
+unfinished = [name for name, ok in [("1. 營收與成本", revenue_ready), ("2. 現有人力", staff_ready),
+                                    ("3. 增聘方案", hire_ready)] if not ok]
+
+
+# ---------------------------------------------------------------------------
 # 主畫面
 # ---------------------------------------------------------------------------
 st.title("多請一個人，划不划算？")
 st.caption("輸入門市的營業額、成本與人力，算出「增聘後營業額至少要多做多少、每天要多幾位客人，才不會少賺」。")
 
-SECTION_FIELDS = {
-    "1. 營收與成本": ["monthly_revenue", "food_cost_rate", "other_variable_rate", "avg_ticket", "open_days"],
-    "2. 現有人力": ["ft_count", "ft_avg_salary", "pt_hourly_wage", "pt_monthly_hours", "target_labor_rate"],
-    "3. 增聘方案": ["new_ft_salary", "new_pt_wage"],
-}
 
-
-def show_guide(unfinished: list[str]) -> None:
+def show_guide() -> None:
     """還沒填完必要欄位時的操作引導。"""
     with st.container(border=True):
         st.markdown("#### 怎麼使用")
@@ -200,26 +290,24 @@ def show_guide(unfinished: list[str]) -> None:
         c1, c2, c3 = st.columns(3)
         c1.markdown("**1. 營收與成本**\n\n每月營業額、食材成本率、其他變動成本率（包材、外送抽成）、"
                     "營業稅、平均客單價、每月營業天數")
-        c2.markdown("**2. 現有人力**\n\n正職人數與平均月薪、兼職平均時薪與每月總工時、"
-                    "希望的人事成本率")
-        c3.markdown("**3. 增聘方案**\n\n想請的正職月薪、兼職時薪（兩案都以每月多 "
-                    f"{calc.FT_MONTHLY_HOURS} 小時比較）")
+        c2.markdown("**2. 現有人力**\n\n先填正職、兼職人數，再逐人填正職月薪、兼職時薪與每月時數，"
+                    "以及希望的人事成本率")
+        c3.markdown("**3. 增聘方案**\n\n最多三個方案：A 只增聘正職、B 只增聘兼職、C 正職＋兼職，"
+                    "人數、薪資與時數都可以自由設定")
         st.markdown("**右側結果**：填完後會自動算出")
         st.markdown(
             "- **現有與目標每工時營業額（SPLH）**：平均每上 1 小時班做出多少營業額，"
             "和目標比，判斷人手偏多、剛好還是偏緊。\n"
-            "- **多請一個人，每天要多接幾位客人**：正職與兼職各自要多做多少營業額、"
-            "每天多幾位客人才不會少賺，並給出建議。"
+            "- **多請一個人，每天要多接幾位客人**：每個方案新增幾小時、每小時真實成本、"
+            "營收要多做多少、每天多幾位客人才不會少賺，並給出建議。"
         )
     st.info("手邊暫時沒有數字，或想先看看試算效果？從左上角「案例」選單切換到「作者門市範例」。")
     if unfinished:
         st.caption("還沒填完的區塊：" + "、".join(unfinished))
 
 
-ss = st.session_state
-unfinished = [name for name, keys in SECTION_FIELDS.items() if any(ss.get(k) is None for k in keys)]
 if unfinished or ss.get("ft_multiplier") is None or ss.get("pt_multiplier") is None:
-    show_guide(unfinished)
+    show_guide()
     st.stop()
 
 store = calc.StoreInput(
@@ -229,33 +317,34 @@ store = calc.StoreInput(
     tax_type=ss.tax_type,
     avg_ticket=ss.avg_ticket,
     open_days=ss.open_days,
-    ft_count=ss.ft_count,
-    ft_avg_salary=ss.ft_avg_salary,
-    pt_hourly_wage=ss.pt_hourly_wage,
-    pt_monthly_hours=ss.pt_monthly_hours,
+    ft_salaries=groups["cur_ft"],
+    pt_staff=groups["cur_pt"],
     target_labor_rate=ss.target_labor_rate / 100,
     ft_multiplier=ss.ft_multiplier,
     pt_multiplier=ss.pt_multiplier,
     monthly_fixed_cost=ss.monthly_fixed_cost or None,  # 0 或空白代表沒填
 )
 if store.monthly_revenue <= 0 or calc.total_hours(store) <= 0:
-    st.info("請填入大於 0 的每月營業額，以及至少一位正職或兼職工時。")
+    st.info("請填入大於 0 的每月營業額，以及至少一位正職或有時數的兼職。")
     st.stop()
 
 base = calc.evaluate_baseline(store)
-opt_a = calc.hire_fulltime(store, base, ss.new_ft_salary)
-opt_b = calc.hire_parttime(store, base, ss.new_pt_wage)
+active = {name: p for name, p in plans.items() if not p.is_empty}
+results = {name: calc.evaluate_plan(store, base, p) for name, p in active.items()}
+labels = {name: f"方案 {name}（{p.describe()}）" for name, p in active.items()}
 
-# 基本工資提醒（老闆依法不是勞工，正職平均含老闆時可能低於下限，所以只提醒不阻擋）
-wage_notes = []
-if 0 < ss.new_ft_salary < REF["min_monthly"]:
-    wage_notes.append(f"方案 A 月薪低於 {REF['wage_year']} 年基本工資 {REF['min_monthly']:,} 元")
-if 0 < ss.new_pt_wage < REF["min_hourly"]:
-    wage_notes.append(f"方案 B 時薪低於 {REF['wage_year']} 年基本工資 {REF['min_hourly']} 元")
-if 0 < ss.pt_hourly_wage < REF["min_hourly"]:
-    wage_notes.append(f"現有兼職時薪低於 {REF['wage_year']} 年基本工資 {REF['min_hourly']} 元")
-if wage_notes:
-    st.warning("；".join(wage_notes) + "。")
+# 基本工資提醒（老闆依法不是勞工，現有正職可能含老闆，所以只檢查兼職與新進人員；只提醒不阻擋）
+low = []
+for g, who in [("cur_pt", "現有兼職"), ("a_ft", "方案 A 正職"), ("b_pt", "方案 B 兼職"),
+               ("c_ft", "方案 C 正職"), ("c_pt", "方案 C 兼職")]:
+    for i, row in enumerate(groups[g]):
+        if GROUPS[g][0] == "ft" and 0 < row < REF["min_monthly"]:
+            low.append(f"{who} {i + 1}")
+        if GROUPS[g][0] == "pt" and 0 < row[0] < REF["min_hourly"]:
+            low.append(f"{who} {i + 1}")
+if low:
+    st.warning(f"{'、'.join(low)} 的薪資低於 {REF['wage_year']} 年基本工資"
+               f"（月薪 {REF['min_monthly']:,} 元、時薪 {REF['min_hourly']} 元）。")
 
 # --- 一、現況 ---------------------------------------------------------------
 st.subheader("一、現在的人力配置")
@@ -269,7 +358,8 @@ m3.metric("人事成本率", pct(base.labor_rate),
 m4.metric("預估每月淨利", yuan(base.net_profit),
           help="營業額 × 每賣 1 元能留下的錢 − 固定成本 − 人事成本。沒填固定成本時不顯示。")
 
-st.caption(f"每月總工時 {base.total_hours:,.0f} 小時｜每小時真實人事成本 {base.hourly_cost:,.0f} 元｜"
+st.caption(f"正職 {len(store.ft_salaries)} 人、兼職 {len(store.pt_staff)} 人，每月共 "
+           f"{base.total_hours:,.0f} 小時｜每小時真實人事成本 {base.hourly_cost:,.0f} 元｜"
            f"每多賣 1 元能留下 {base.keep_rate:.2f} 元（扣掉營業稅、食材與其他變動成本）")
 
 status_text = {
@@ -280,98 +370,79 @@ status_text = {
 st.markdown(f"判斷：{status_text}")
 
 # --- 二、方案比較 -------------------------------------------------------------
-st.subheader(f"二、增聘方案比較（同樣每月多 {calc.FT_MONTHLY_HOURS} 小時）")
+st.subheader("二、增聘方案比較")
 
 if base.keep_rate <= 0:
     st.error("目前每多賣 1 元，扣掉營業稅、食材與其他變動成本後已經沒有剩：賣越多虧越多，"
              "不論營業額做到多少都補不回新增的人事成本。請先檢查菜單定價與食材成本。")
 
-name_a, name_b = "方案 A：增聘 1 名正職", "方案 B：增聘兼職"
-table = pd.DataFrame({
-    "項目": [
-        "每月新增人事成本（含勞健保）",
-        "每小時真實成本",
-        "營業額每月要多做",
-        "營業額要成長",
-        "每天要多幾位客人",
-        "營業額沒成長時的每工時營業額",
-        "營業額沒成長時的每月淨利",
-    ],
-    name_a: [yuan(opt_a.added_cost), yuan(opt_a.hourly_cost), yuan(opt_a.extra_revenue),
-             pct(opt_a.growth_rate), people(opt_a.extra_customers_per_day),
-             f"{opt_a.splh_if_flat:,.0f} 元", yuan(opt_a.profit_if_flat)],
-    name_b: [yuan(opt_b.added_cost), yuan(opt_b.hourly_cost), yuan(opt_b.extra_revenue),
-             pct(opt_b.growth_rate), people(opt_b.extra_customers_per_day),
-             f"{opt_b.splh_if_flat:,.0f} 元", yuan(opt_b.profit_if_flat)],
-})
+ROWS = [
+    ("增聘內容", lambda p, r: p.describe()),
+    ("新增每月時數", lambda p, r: f"{r.added_hours:,.0f} 小時"),
+    ("每月新增人事成本（含勞健保）", lambda p, r: yuan(r.added_cost)),
+    ("每小時真實成本", lambda p, r: yuan(r.hourly_cost)),
+    ("每月需增加營收", lambda p, r: yuan(r.extra_revenue)),
+    ("營收需成長", lambda p, r: pct(r.growth_rate)),
+    ("每天需多接幾位客人", lambda p, r: people(r.extra_customers_per_day)),
+    ("營業額沒成長時的每工時營業額", lambda p, r: f"{r.splh_if_flat:,.0f} 元"),
+    ("營業額沒成長時的每月淨利", lambda p, r: yuan(r.profit_if_flat)),
+]
+table = pd.DataFrame({"項目": [name for name, _ in ROWS]})
+for name, r in results.items():
+    table[labels[name]] = [fmt(active[name], r) for _, fmt in ROWS]
 st.dataframe(table, width="stretch", hide_index=True)
-st.caption(f"「每天要多幾位客人」＝ 營業額每月要多做 ÷ 每月營業天數 {store.open_days:g} 天 ÷ "
-           f"平均客單價 {store.avg_ticket:,.1f} 元。")
+skipped = [f"方案 {n}" for n, p in plans.items() if p.is_empty]
+st.caption((f"{'、'.join(skipped)} 人數為 0，未列入比較。" if skipped else "")
+           + f"「每天需多接幾位客人」＝ 每月需增加營收 ÷ 每月營業天數 {store.open_days:g} 天 ÷ "
+           f"平均客單價 {store.avg_ticket:,.1f} 元。各方案新增時數不同，請同時看「每小時真實成本」"
+           "（單位成本）與「每天需多接幾位客人」（營收門檻）。")
 
 # --- 圖表 ---------------------------------------------------------------------
 label_color = "#F9FAFB" if st.context.theme.type == "dark" else "#31333F"
+PLAN_COLORS = {"A": COLOR_PLAN, "B": COLOR_MUTED, "C": COLOR_WARN}
 
 
-def splh_chart() -> alt.LayerChart:
-    rows = [("現在", base.splh, COLOR_PLAN), ("增聘後，營業額沒成長", opt_a.splh_if_flat, COLOR_BAD)]
-    if opt_a.extra_revenue is not None:
-        hours = base.total_hours + calc.FT_MONTHLY_HOURS
-        rows.append(("A 達到門檻時", (store.monthly_revenue + opt_a.extra_revenue) / hours, COLOR_MUTED))
-        rows.append(("B 達到門檻時", (store.monthly_revenue + opt_b.extra_revenue) / hours, COLOR_MUTED))
-    df = pd.DataFrame(rows, columns=["情境", "SPLH", "顏色"])
-    df["標籤"] = df["SPLH"].map(lambda v: f"{v:,.0f}")
-    lo, hi = base.target_splh * (1 - calc.SPLH_BAND), base.target_splh * (1 + calc.SPLH_BAND)
-    x_max = max(df["SPLH"].max(), hi) * 1.15
-    scale = alt.Scale(domain=[0, x_max], nice=False)
-    band = alt.Chart(pd.DataFrame({"x1": [lo], "x2": [hi]})).mark_rect(
-        color=COLOR_PLAN, opacity=0.15).encode(x=alt.X("x1:Q", scale=scale), x2="x2:Q")
-    target = alt.Chart(pd.DataFrame({"x": [base.target_splh]})).mark_rule(
-        color=COLOR_PLAN, strokeDash=[5, 4]).encode(x=alt.X("x:Q", scale=scale))
-    bars = alt.Chart(df).mark_bar(height=22).encode(
-        x=alt.X("SPLH:Q", scale=scale, title="每工時營業額（元）"),
-        y=alt.Y("情境:N", sort=None, title=None, axis=alt.Axis(labelLimit=0)),
+def bar_chart(df: pd.DataFrame, value: str, title: str, axis_title: str, fmt: str,
+              rule: float | None = None, rule_note: str = "") -> alt.LayerChart:
+    scale = alt.Scale(domain=[0, max(df[value].max(), rule or 0) * 1.2], nice=False)
+    bars = alt.Chart(df).mark_bar().encode(
+        x=alt.X(f"{value}:Q", title=axis_title, scale=scale),
+        y=alt.Y("方案:N", sort=None, title=None, axis=alt.Axis(labelLimit=0),
+                scale=alt.Scale(paddingInner=0.35, paddingOuter=0.2)),
         color=alt.Color("顏色:N", scale=None),
-        tooltip=["情境", alt.Tooltip("SPLH:Q", format=",.0f")],
+        tooltip=["方案", alt.Tooltip(f"{value}:Q", format=fmt)],
     )
     text = bars.mark_text(align="left", dx=4, color=label_color).encode(text="標籤:N")
-    return (band + target + bars + text).properties(
-        title="每工時營業額（虛線＝目標）", height=220)
+    layers = bars + text
+    if rule is not None:
+        line = alt.Chart(pd.DataFrame({"x": [rule], "說明": [rule_note]})).mark_rule(
+            color=COLOR_BAD, strokeDash=[6, 4], strokeWidth=2).encode(
+            x=alt.X("x:Q", scale=scale), tooltip=["說明"])
+        layers = layers + line
+    return layers.properties(title=title, height=70 * len(df) + 40)
 
 
-def customers_chart() -> alt.LayerChart:
-    df = pd.DataFrame([
-        ("A：1 名正職", opt_a.extra_customers_per_day, COLOR_PLAN),
-        ("B：兼職", opt_b.extra_customers_per_day, COLOR_MUTED),
-    ], columns=["方案", "每天多幾位客人", "顏色"])
-    df["標籤"] = df["每天多幾位客人"].map(lambda v: f"{v:.1f} 位")
-    bars = alt.Chart(df).mark_bar(height=28).encode(
-        x=alt.X("每天多幾位客人:Q", title="每天要多幾位客人才不會少賺"),
-        y=alt.Y("方案:N", sort=None, title=None, axis=alt.Axis(labelLimit=0)),
-        color=alt.Color("顏色:N", scale=None),
-        tooltip=["方案", alt.Tooltip("每天多幾位客人:Q", format=".1f")],
-    )
-    text = bars.mark_text(align="left", dx=4, color=label_color).encode(text="標籤:N")
-    return (bars + text).properties(title="每天要多幾位客人", height=220)
-
-
+chart_rows = [(f"方案 {n}", r, PLAN_COLORS[n]) for n, r in results.items()]
 g1, g2 = st.columns(2)
-g1.altair_chart(splh_chart(), width="stretch")
-g1.caption(f"虛線是目標 {base.target_splh:,.0f} 元，淡色帶是目標 ±10%（人手剛好的範圍）。"
-           "增聘後兩個方案工時相同，營業額沒成長時的每工時營業額也相同。")
-if opt_a.extra_customers_per_day is not None and opt_b.extra_customers_per_day is not None:
-    g2.altair_chart(customers_chart(), width="stretch")
+if all(r.extra_customers_per_day is not None for _, r, _ in chart_rows):
+    df_c = pd.DataFrame([(n, r.extra_customers_per_day, c) for n, r, c in chart_rows],
+                        columns=["方案", "每天多接客人", "顏色"])
+    df_c["標籤"] = df_c["每天多接客人"].map(lambda v: f"{v:.1f} 位")
+    g1.altair_chart(bar_chart(df_c, "每天多接客人", "每天需多接幾位客人（營收門檻）",
+                              "位／天", ".1f"), width="stretch")
 else:
-    g2.info("每多賣 1 元沒有剩，或沒填客單價／營業天數，無法換算每天要多幾位客人。")
+    g1.info("每多賣 1 元沒有剩，或沒填客單價／營業天數，無法換算每天要多幾位客人。")
+df_h = pd.DataFrame([(n, r.hourly_cost, c) for n, r, c in chart_rows],
+                    columns=["方案", "每小時真實成本", "顏色"])
+df_h["標籤"] = df_h["每小時真實成本"].map(lambda v: f"{v:,.0f} 元")
+g2.altair_chart(bar_chart(df_h, "每小時真實成本", "每小時真實成本（單位成本）", "元／小時", ",.0f",
+                          rule=base.hourly_cost,
+                          rule_note=f"現有人力平均 {base.hourly_cost:,.0f} 元"), width="stretch")
+g2.caption(f"紅色虛線是現有人力的平均每小時真實成本 {base.hourly_cost:,.0f} 元，"
+           "方案低於這條線代表新增的人力比現有人力便宜。")
 
 # --- 三、建議 -------------------------------------------------------------------
 st.subheader("三、建議")
-
-
-def cheaper() -> tuple[str, calc.HireOption]:
-    if opt_b.added_cost < opt_a.added_cost:
-        return "方案 B（兼職）", opt_b
-    return "方案 A（正職）", opt_a
-
 
 if base.keep_rate <= 0:
     st.error("**先不要增聘。** 每多賣 1 元都在虧，增聘只會虧更多。先調整定價或降低食材、包材等成本，"
@@ -384,22 +455,28 @@ elif base.status == calc.STATUS_SURPLUS:
         f"- 或調整排班：每月約減少 {cut:,.0f} 小時（優先從客人少的時段減），人事成本率就會回到目標。"
     )
 else:
-    label, best = cheaper()
+    cheapest = min(results, key=lambda n: results[n].hourly_cost)
+    lowest = min(results, key=lambda n: results[n].added_cost)
     lines = [
-        f"- 兩個方案工時相同，{label}每月成本較低，營業額要成長 {pct(best.growth_rate)}，"
-        f"也就是每天多 {people(best.extra_customers_per_day)}客人才不會少賺。",
-        f"- 方案 A 每小時 {yuan(opt_a.hourly_cost)}，方案 B 每小時 {yuan(opt_b.hourly_cost)}。"
-        "兼職可以只排在尖峰時段，人手調度比較有彈性；正職比較穩定，訓練成本較低。",
+        f"- **每小時最便宜**：方案 {cheapest}，每小時 {yuan(results[cheapest].hourly_cost)}。",
+        f"- **營收門檻最低**：方案 {lowest}，營收要成長 {pct(results[lowest].growth_rate)}，"
+        + (f"每天約多接 {results[lowest].extra_customers_per_day:.1f} 位客人；"
+           if results[lowest].extra_customers_per_day is not None else "")
+        + f"但它只多 {results[lowest].added_hours:,.0f} 小時，要確認這些時數夠用。",
+        "- 兼職可以只排在尖峰時段，調度比較有彈性；正職比較穩定，訓練成本較低。",
     ]
     if base.status == calc.STATUS_TIGHT:
+        short = calc.hours_short_of_target(store, base)
         st.warning(f"**可以考慮增聘。** 現在每工時營業額 {base.splh:,.0f} 元，"
                    f"比目標 {base.target_splh:,.0f} 元高出 10% 以上，現場可能已經忙不過來，"
-                   "持續下去容易出餐變慢、員工離職。\n\n" + "\n".join(lines))
+                   "持續下去容易出餐變慢、員工離職。\n\n"
+                   f"- 要回到目標，每月約還缺 **{short:,.0f} 小時**，優先挑新增時數接近這個數字的方案。\n"
+                   + "\n".join(lines))
     else:
         st.success(f"**現在人手剛好，增聘前先想清楚營業額能不能跟上。** 現在每工時營業額 "
                    f"{base.splh:,.0f} 元，在目標 {base.target_splh:,.0f} 元的 ±10% 內。\n\n"
                    + "\n".join(lines)
-                   + "\n- 如果沒把握每天多這麼多客人，先不要增聘，可以先調整現有人員的排班。")
+                   + "\n- 如果沒把握每天多接這麼多客人，先不要增聘，可以先調整現有人員的排班。")
 
 if base.food_labor_rate > PRIME_COST_WARN:
     st.warning(f"食材＋人事已佔營業額 {pct(base.food_labor_rate)}，超過業界常用的 65% 提醒線，"
@@ -409,12 +486,14 @@ if base.food_labor_rate > PRIME_COST_WARN:
 with st.expander("計算方式、資料來源與限制"):
     st.markdown(f"""
 **計算方式**
-- 每工時營業額（SPLH）＝ 每月營業額 ÷ 每月總工時（正職每人 {calc.FT_MONTHLY_HOURS} 小時 ＋ 兼職總工時）
-- 每小時真實人事成本 ＝（正職月薪 × 正職倍數 × 人數 ＋ 兼職時薪 × 工時 × 兼職倍數）÷ 每月總工時
+- 人事成本逐人加總：每位正職月薪 × 正職倍數 ＋ 每位兼職時薪 × 每月時數 × 兼職倍數
+- 每月總工時 ＝ 正職人數 × {calc.FT_MONTHLY_HOURS} 小時 ＋ 每位兼職的每月時數
+- 每工時營業額（SPLH）＝ 每月營業額 ÷ 每月總工時
+- 每小時真實人事成本 ＝ 每月真實人事成本 ÷ 每月總工時
 - 目標每工時營業額 ＝ 每小時真實人事成本 ÷ 目標人事成本率
 - 每多賣 1 元能留下的錢 ＝ 扣掉營業稅後的比例 − 食材成本率 − 其他變動成本率
-- 營業額每月要多做 ＝ 新增人事成本 ÷ 每多賣 1 元能留下的錢
-- 每天要多幾位客人 ＝ 營業額每月要多做 ÷ 每月營業天數 ÷ 平均客單價
+- 每月需增加營收 ＝ 方案新增人事成本 ÷ 每多賣 1 元能留下的錢
+- 每天需多接幾位客人 ＝ 每月需增加營收 ÷ 每月營業天數 ÷ 平均客單價
 
 房租、水電等固定費用不管增不增聘都一樣，所以**不影響增聘門檻**，只影響預估淨利。
 
